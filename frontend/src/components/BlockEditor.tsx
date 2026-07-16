@@ -31,13 +31,12 @@ function emptyBlock(type: Block["type"]): Block {
   const container = { highlight: false };
   switch (type) {
     case "text":
-      return { type, is_text: true, content: "", container };
     case "title":
-      return { type, is_title: true, content: "", container };
+      return { type, content: "", container };
     case "cta":
-      return { type, is_cta: true, text: "", link: "", container };
+      return { type, text: "", link: "", container };
     case "list":
-      return { type, is_list: true, title: "", items: [""], container };
+      return { type, title: "", items: [""], container };
   }
 }
 

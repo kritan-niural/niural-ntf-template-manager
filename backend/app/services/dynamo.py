@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import Any
 
 from boto3.dynamodb.conditions import Attr, Key
+from botocore.exceptions import ClientError
 from fastapi import HTTPException
 
 from app.config import is_read_only
@@ -54,6 +55,19 @@ def _from_dynamo(value: Any) -> Any:
     return value
 
 
+def _query_all(table, **kwargs) -> list[dict]:
+    """Run a query, following LastEvaluatedKey pagination to exhaustion."""
+    items: list[dict] = []
+    while True:
+        resp = table.query(**kwargs)
+        items.extend(resp.get("Items", []))
+        lek = resp.get("LastEvaluatedKey")
+        if not lek:
+            break
+        kwargs["ExclusiveStartKey"] = lek
+    return items
+
+
 def _query_pk(
     env: str,
     *,
@@ -78,14 +92,7 @@ def _query_pk(
     if not include_deleted:
         kwargs["FilterExpression"] = Attr("deleted_date").not_exists()
 
-    items: list[dict] = []
-    while True:
-        resp = table.query(**kwargs)
-        items.extend(resp.get("Items", []))
-        if "LastEvaluatedKey" not in resp:
-            break
-        kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
-
+    items = _query_all(table, **kwargs)
     return [DbEmailContentTemplateModel(**_from_dynamo(i)) for i in items]
 
 
@@ -181,14 +188,19 @@ def soft_delete(env: str, keyword: str, version: str) -> None:
     _guard_write(env)
     table = get_table(env)
     sk = _make_sk(keyword, version)
-    existing = table.get_item(Key={"PK": ORG_PK, "SK": sk}).get("Item")
-    if not existing:
-        raise HTTPException(status_code=404, detail=f"Template not found: {sk}")
-    table.update_item(
-        Key={"PK": ORG_PK, "SK": sk},
-        UpdateExpression="SET deleted_date = :d",
-        ExpressionAttributeValues={":d": _now_iso()},
-    )
+    # ConditionExpression prevents update_item's upsert behavior from creating a
+    # phantom item when the SK doesn't exist (or was deleted concurrently).
+    try:
+        table.update_item(
+            Key={"PK": ORG_PK, "SK": sk},
+            UpdateExpression="SET deleted_date = :d",
+            ConditionExpression=Attr("PK").exists(),
+            ExpressionAttributeValues={":d": _now_iso()},
+        )
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            raise HTTPException(status_code=404, detail=f"Template not found: {sk}")
+        raise
 
 
 def hard_delete(env: str, keyword: str, version: str) -> None:
@@ -202,14 +214,20 @@ def restore(env: str, keyword: str, version: str) -> EmailTemplateResponseModel:
     _guard_write(env)
     table = get_table(env)
     sk = _make_sk(keyword, version)
-    existing = table.get_item(Key={"PK": ORG_PK, "SK": sk}).get("Item")
-    if not existing:
-        raise HTTPException(status_code=404, detail=f"Template not found: {sk}")
-    table.update_item(
-        Key={"PK": ORG_PK, "SK": sk},
-        UpdateExpression="REMOVE deleted_date",
-    )
-    refreshed = table.get_item(Key={"PK": ORG_PK, "SK": sk})["Item"]
+    # Single round-trip: ALL_NEW returns the restored item, and the
+    # ConditionExpression both 404s on missing items and prevents the upsert
+    # from creating a phantom item.
+    try:
+        resp = table.update_item(
+            Key={"PK": ORG_PK, "SK": sk},
+            UpdateExpression="REMOVE deleted_date",
+            ConditionExpression=Attr("PK").exists(),
+            ReturnValues="ALL_NEW",
+        )
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            raise HTTPException(status_code=404, detail=f"Template not found: {sk}")
+        raise
     return EmailTemplateResponseModel.from_db_model(
-        DbEmailContentTemplateModel(**_from_dynamo(refreshed))
+        DbEmailContentTemplateModel(**_from_dynamo(resp["Attributes"]))
     )

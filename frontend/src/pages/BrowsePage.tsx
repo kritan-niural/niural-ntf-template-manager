@@ -45,9 +45,8 @@ function emptyDraft(): Draft {
   };
 }
 
-function toBody(d: Draft, keywordOverride?: string) {
+function toInPlaceBody(d: Draft) {
   return {
-    keyword: keywordOverride ?? d.keyword,
     subject: d.subject,
     blocks: d.blocks,
     variables: d.variables,
@@ -56,6 +55,10 @@ function toBody(d: Draft, keywordOverride?: string) {
     brand_id: d.brand_id || null,
     description: d.description || null,
   };
+}
+
+function toBody(d: Draft, keywordOverride?: string) {
+  return { keyword: keywordOverride ?? d.keyword, ...toInPlaceBody(d) };
 }
 
 export function BrowsePage() {
@@ -162,15 +165,12 @@ export function BrowsePage() {
     setSaving(true);
     setError(null);
     try {
-      const updated = await api.updateInPlace(env, mode.template.keyword, mode.template.version, {
-        subject: draft.subject,
-        blocks: draft.blocks,
-        variables: draft.variables,
-        bg_image: draft.bg_image || null,
-        illustration: draft.illustration || null,
-        brand_id: draft.brand_id || null,
-        description: draft.description || null,
-      });
+      const updated = await api.updateInPlace(
+        env,
+        mode.template.keyword,
+        mode.template.version,
+        toInPlaceBody(draft),
+      );
       await refresh();
       setMode({ kind: "view", template: updated });
       setDraft(draftFrom(updated));

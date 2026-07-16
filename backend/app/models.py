@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class _Base(BaseModel):
@@ -18,21 +18,18 @@ class EmailTemplateBlockContainer(_Base):
 
 class EmailTemplateTextBlock(_Base):
     type: Literal["text"] = "text"
-    is_text: bool = True
     content: str
     container: EmailTemplateBlockContainer = Field(default_factory=EmailTemplateBlockContainer)
 
 
 class EmailTemplateTitleBlock(_Base):
     type: Literal["title"] = "title"
-    is_title: bool = True
     content: str
     container: EmailTemplateBlockContainer = Field(default_factory=EmailTemplateBlockContainer)
 
 
 class EmailTemplateCtaBlock(_Base):
     type: Literal["cta"] = "cta"
-    is_cta: bool = True
     text: str
     link: str
     container: EmailTemplateBlockContainer = Field(default_factory=EmailTemplateBlockContainer)
@@ -40,7 +37,6 @@ class EmailTemplateCtaBlock(_Base):
 
 class EmailTemplateListBlock(_Base):
     type: Literal["list"] = "list"
-    is_list: bool = True
     title: str
     items: list[str]
     container: EmailTemplateBlockContainer = Field(default_factory=EmailTemplateBlockContainer)
@@ -94,7 +90,10 @@ class EmailTemplateResponseModel(_Base):
 
 
 class CreateUpdateEmailTemplateRequestModel(_Base):
-    keyword: str
+    # The SK is built as f"{prefix}#{keyword}#{version}", so the keyword must not
+    # contain the '#' delimiter, and its length is bounded to keep the SK well
+    # under DynamoDB's 1024-byte sort-key limit.
+    keyword: str = Field(min_length=1, max_length=256)
     subject: str
     blocks: list[EmailTemplateBlock] = Field(min_length=1)
     variables: dict[str, EmailContentVariableConfig]
@@ -102,6 +101,16 @@ class CreateUpdateEmailTemplateRequestModel(_Base):
     illustration: str | None = None
     brand_id: str | None = None
     description: str | None = None
+
+    @field_validator("keyword")
+    @classmethod
+    def _keyword_safe(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("keyword must not be blank")
+        if "#" in v:
+            raise ValueError("keyword must not contain '#' (reserved as the sort-key delimiter)")
+        return v
 
 
 class InPlaceUpdateRequestModel(_Base):

@@ -5,7 +5,7 @@ from fastapi import HTTPException
 
 from app.config import is_read_only
 from app.constants import EMAIL_TEMPLATE_SK_PREFIX, ORG_PK
-from app.deps import get_table
+from app.deps import get_resource, get_table
 from app.models import (
     DbEmailContentTemplateModel,
     MigrationApplyRequest,
@@ -15,25 +15,39 @@ from app.models import (
     MigrationPreviewRequest,
     MigrationPreviewResponse,
 )
-from app.services.dynamo import _from_dynamo, _to_dynamo
+from app.services.dynamo import _from_dynamo, _query_all, _to_dynamo
+
+
+def _chunks(seq: list, n: int):
+    for i in range(0, len(seq), n):
+        yield seq[i : i + n]
 
 
 def _scan_all(env: str) -> dict[str, dict]:
     """Return all raw items for the org PK as {SK: item_dict}. Includes soft-deleted."""
     table = get_table(env)
-    items: dict[str, dict] = {}
-    kwargs = {
-        "KeyConditionExpression": Key("PK").eq(ORG_PK)
+    items = _query_all(
+        table,
+        KeyConditionExpression=Key("PK").eq(ORG_PK)
         & Key("SK").begins_with(f"{EMAIL_TEMPLATE_SK_PREFIX}#"),
-        "ScanIndexForward": False,
-    }
-    while True:
-        resp = table.query(**kwargs)
-        for it in resp.get("Items", []):
-            items[it["SK"]] = it
-        if "LastEvaluatedKey" not in resp:
-            break
-        kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+        ScanIndexForward=False,
+    )
+    return {it["SK"]: it for it in items}
+
+
+def _batch_get(env: str, sks: list[str]) -> dict[str, dict]:
+    """Fetch only the requested SKs via BatchGetItem (100-key chunks, retrying
+    UnprocessedKeys) instead of scanning the whole table."""
+    table = get_table(env)
+    resource = get_resource()
+    items: dict[str, dict] = {}
+    for chunk in _chunks(list(dict.fromkeys(sks)), 100):
+        keys = [{"PK": ORG_PK, "SK": sk} for sk in chunk]
+        while keys:
+            resp = resource.batch_get_item(RequestItems={table.name: {"Keys": keys}})
+            for it in resp.get("Responses", {}).get(table.name, []):
+                items[it["SK"]] = it
+            keys = resp.get("UnprocessedKeys", {}).get(table.name, {}).get("Keys", [])
     return items
 
 
@@ -47,8 +61,12 @@ def preview(req: MigrationPreviewRequest) -> MigrationPreviewResponse:
     if req.source == req.target:
         raise HTTPException(status_code=400, detail="source and target must differ")
 
-    source_items = _scan_all(req.source)
-    target_items = _scan_all(req.target)
+    if req.items is not None:
+        source_items = _batch_get(req.source, req.items)
+        target_items = _batch_get(req.target, req.items)
+    else:
+        source_items = _scan_all(req.source)
+        target_items = _scan_all(req.target)
 
     sks: Iterable[str] = req.items if req.items is not None else source_items.keys()
 
@@ -76,11 +94,6 @@ def preview(req: MigrationPreviewRequest) -> MigrationPreviewResponse:
     )
 
 
-def _chunks(seq: list, n: int):
-    for i in range(0, len(seq), n):
-        yield seq[i : i + n]
-
-
 def apply(req: MigrationApplyRequest) -> MigrationApplyResponse:
     if req.source == req.target:
         raise HTTPException(status_code=400, detail="source and target must differ")
@@ -95,14 +108,15 @@ def apply(req: MigrationApplyRequest) -> MigrationApplyResponse:
             detail="strategy=replace requires confirm=true (or dry_run=true)",
         )
 
-    source_items = _scan_all(req.source)
-    target_items = _scan_all(req.target)
-
     if req.mode == "single":
         if not req.items:
             raise HTTPException(status_code=400, detail="mode=single requires items")
-        candidate_sks = [sk for sk in req.items if sk in source_items]
+        source_items = _batch_get(req.source, req.items)
+        target_items = _batch_get(req.target, req.items)
+        candidate_sks = [sk for sk in dict.fromkeys(req.items) if sk in source_items]
     else:
+        source_items = _scan_all(req.source)
+        target_items = _scan_all(req.target)
         candidate_sks = list(source_items.keys())
 
     # Validate each item against the model before any write to fail fast on bad data.

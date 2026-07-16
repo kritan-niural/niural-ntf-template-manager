@@ -8,21 +8,18 @@ export interface BlockContainer {
 
 export interface TextBlock {
   type: "text";
-  is_text?: boolean;
   content: string;
   container: BlockContainer;
 }
 
 export interface TitleBlock {
   type: "title";
-  is_title?: boolean;
   content: string;
   container: BlockContainer;
 }
 
 export interface CtaBlock {
   type: "cta";
-  is_cta?: boolean;
   text: string;
   link: string;
   container: BlockContainer;
@@ -30,7 +27,6 @@ export interface CtaBlock {
 
 export interface ListBlock {
   type: "list";
-  is_list?: boolean;
   title: string;
   items: string[];
   container: BlockContainer;
