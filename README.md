@@ -103,6 +103,7 @@ Each template has:
   - `title` — heading content
   - `cta` — call-to-action button with text and link
   - `list` — titled bullet list
+  - `conditional` — wrapper whose child blocks render only when a variable is `"true"`
 - `variables` — map of variable names to `{ required: boolean }`
 - `bg_image`, `illustration`, `brand_id`, `description` — optional metadata
 
