@@ -42,13 +42,70 @@ class EmailTemplateListBlock(_Base):
     container: EmailTemplateBlockContainer = Field(default_factory=EmailTemplateBlockContainer)
 
 
+# Bounds recursion in the conditional block tree. Validation of a deeply nested
+# payload is quadratic-ish, so cap it well below anything a real template needs.
+MAX_CONDITIONAL_NESTING_DEPTH = 5
+
+
+class EmailTemplateConditionalBlock(_Base):
+    """Wrapper block whose children render only when `condition` resolves to true.
+
+    Mirrors the notification-subsystem model: `condition` names a variable in
+    template_data whose value must be "true"/"false" (case-insensitive). Note
+    there is deliberately no `container` field — the renderer flattens
+    conditionals away before the SendGrid template ever sees them.
+    """
+
+    type: Literal["conditional"] = "conditional"
+    condition: str = Field(min_length=1)
+    blocks: list["EmailTemplateBlock"] = Field(min_length=1)
+
+    @field_validator("condition")
+    @classmethod
+    def _condition_is_var_name(cls, v: str) -> str:
+        v = v.strip()
+        if not v.isidentifier():
+            raise ValueError(
+                "condition must be a bare template variable name "
+                "(letters, digits, underscore; not starting with a digit)"
+            )
+        return v
+
+    @field_validator("blocks")
+    @classmethod
+    def _bounded_nesting(cls, v: list) -> list:
+        # Children are validated before this runs, so `v` is fully built and the
+        # outermost conditional sees the true depth of the whole subtree.
+        if 1 + _conditional_depth(v) > MAX_CONDITIONAL_NESTING_DEPTH:
+            raise ValueError(
+                f"conditional blocks may not nest more than "
+                f"{MAX_CONDITIONAL_NESTING_DEPTH} levels deep"
+            )
+        return v
+
+
+def _conditional_depth(blocks: list) -> int:
+    """Max conditional-nesting depth within a block list (0 = no conditionals)."""
+    return max(
+        (
+            1 + _conditional_depth(b.blocks)
+            for b in blocks
+            if isinstance(b, EmailTemplateConditionalBlock)
+        ),
+        default=0,
+    )
+
+
 EmailTemplateBlock = Annotated[
     EmailTemplateTextBlock
     | EmailTemplateTitleBlock
     | EmailTemplateCtaBlock
-    | EmailTemplateListBlock,
+    | EmailTemplateListBlock
+    | EmailTemplateConditionalBlock,
     Field(discriminator="type"),
 ]
+
+EmailTemplateConditionalBlock.model_rebuild()
 
 
 class DbEmailContentTemplateModel(_Base):

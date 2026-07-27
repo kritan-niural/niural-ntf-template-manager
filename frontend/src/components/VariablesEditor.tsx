@@ -12,7 +12,17 @@ function blockTextFields(b: Block): string[] {
       return [b.text, b.link];
     case "list":
       return [b.title, ...b.items];
+    case "conditional":
+      // `condition` is handled separately — it's a bare name, not a {{ }} placeholder.
+      return b.blocks.flatMap(blockTextFields);
   }
+}
+
+/** Bare condition names, which VAR_PATTERN can't see because they aren't wrapped. */
+function conditionNames(blocks: Block[]): string[] {
+  return blocks.flatMap((b) =>
+    b.type === "conditional" ? [b.condition, ...conditionNames(b.blocks)] : [],
+  );
 }
 
 export function extractVariables(blocks: Block[]): string[] {
@@ -22,6 +32,9 @@ export function extractVariables(blocks: Block[]): string[] {
       if (!field) continue;
       for (const m of field.matchAll(VAR_PATTERN)) found.add(m[1]);
     }
+  }
+  for (const name of conditionNames(blocks)) {
+    if (name.trim()) found.add(name.trim());
   }
   return [...found].sort();
 }

@@ -1,4 +1,5 @@
-import type { Block } from "@/api/types";
+import type { Block, ContainerBlock } from "@/api/types";
+import { MAX_CONDITIONAL_NESTING_DEPTH } from "@/api/types";
 
 /** Block fields can't contain raw newlines; convert any \n the user types into <br>. */
 function sanitize(value: string): string {
@@ -23,6 +24,15 @@ export function blockIssues(b: Block): string[] {
       if (b.items.length === 0) issues.push("no items");
       else if (b.items.some(blank)) issues.push("at least one item is empty");
       break;
+    case "conditional":
+      // Mirrors the backend validators so bad input is caught before saving.
+      if (blank(b.condition)) issues.push("condition is empty");
+      else if (!/^[A-Za-z_]\w*$/.test(b.condition.trim()))
+        issues.push("condition must be a bare variable name (no {{ }})");
+      if (b.blocks.length === 0) issues.push("no blocks inside");
+      else if (b.blocks.some((child) => blockIssues(child).length > 0))
+        issues.push("a nested block has issues");
+      break;
   }
   return issues;
 }
@@ -37,15 +47,19 @@ function emptyBlock(type: Block["type"]): Block {
       return { type, text: "", link: "", container };
     case "list":
       return { type, title: "", items: [""], container };
+    case "conditional":
+      return { type, condition: "", blocks: [] };
   }
 }
 
 interface Props {
   blocks: Block[];
   onChange: (next: Block[]) => void;
+  /** Conditional nesting level of this editor; 0 at the top of the template. */
+  depth?: number;
 }
 
-export function BlockEditor({ blocks, onChange }: Props) {
+export function BlockEditor({ blocks, onChange, depth = 0 }: Props) {
   const update = (i: number, b: Block) =>
     onChange(blocks.map((bb, idx) => (idx === i ? b : bb)));
   const remove = (i: number) => onChange(blocks.filter((_, idx) => idx !== i));
@@ -57,6 +71,13 @@ export function BlockEditor({ blocks, onChange }: Props) {
     [next[i], next[j]] = [next[j], next[i]];
     onChange(next);
   };
+
+  // A conditional added here would sit at depth + 1, so stop offering the
+  // button once that would exceed what the backend accepts.
+  const canNest = depth + 1 < MAX_CONDITIONAL_NESTING_DEPTH;
+  const addable = (
+    canNest ? (["title", "text", "cta", "list", "conditional"] as const) : (["title", "text", "cta", "list"] as const)
+  ) satisfies readonly Block["type"][];
 
   return (
     <div className="space-y-3">
@@ -76,22 +97,31 @@ export function BlockEditor({ blocks, onChange }: Props) {
           )}
           <div className="mb-2 flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <span className="rounded bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-700">
+              <span
+                className={`rounded px-2 py-0.5 text-xs font-medium ${
+                  b.type === "conditional"
+                    ? "bg-purple-100 text-purple-700"
+                    : "bg-indigo-100 text-indigo-700"
+                }`}
+              >
                 {b.type}
               </span>
-              <label className="flex items-center gap-1 text-xs text-gray-600">
-                <input
-                  type="checkbox"
-                  checked={b.container.highlight}
-                  onChange={(e) =>
-                    update(i, {
-                      ...b,
-                      container: { ...b.container, highlight: e.target.checked },
-                    } as Block)
-                  }
-                />
-                highlight
-              </label>
+              {/* Conditional blocks have no container — see api/types.ts. */}
+              {b.type !== "conditional" && (
+                <label className="flex items-center gap-1 text-xs text-gray-600">
+                  <input
+                    type="checkbox"
+                    checked={b.container.highlight}
+                    onChange={(e) =>
+                      update(i, {
+                        ...b,
+                        container: { ...b.container, highlight: e.target.checked },
+                      } as ContainerBlock)
+                    }
+                  />
+                  highlight
+                </label>
+              )}
             </div>
             <div className="flex items-center gap-1 text-xs">
               <button className="px-2 py-0.5 hover:bg-gray-100 rounded" onClick={() => move(i, -1)} disabled={i === 0}>
@@ -112,13 +142,13 @@ export function BlockEditor({ blocks, onChange }: Props) {
               </button>
             </div>
           </div>
-          <BlockFields block={b} onChange={(next) => update(i, next)} />
+          <BlockFields block={b} depth={depth} onChange={(next) => update(i, next)} />
         </div>
         );
       })}
-      <div className="flex gap-2 text-sm">
+      <div className="flex flex-wrap gap-2 text-sm">
         <span className="text-gray-500">add block:</span>
-        {(["title", "text", "cta", "list"] as const).map((t) => (
+        {addable.map((t) => (
           <button
             key={t}
             className="rounded border border-gray-300 bg-white px-2 py-0.5 hover:bg-gray-50"
@@ -127,12 +157,25 @@ export function BlockEditor({ blocks, onChange }: Props) {
             + {t}
           </button>
         ))}
+        {!canNest && (
+          <span className="text-xs text-gray-400">
+            max conditional nesting ({MAX_CONDITIONAL_NESTING_DEPTH}) reached
+          </span>
+        )}
       </div>
     </div>
   );
 }
 
-function BlockFields({ block, onChange }: { block: Block; onChange: (b: Block) => void }) {
+function BlockFields({
+  block,
+  onChange,
+  depth,
+}: {
+  block: Block;
+  onChange: (b: Block) => void;
+  depth: number;
+}) {
   switch (block.type) {
     case "text":
     case "title":
@@ -200,6 +243,30 @@ function BlockFields({ block, onChange }: { block: Block; onChange: (b: Block) =
           >
             + item
           </button>
+        </div>
+      );
+    case "conditional":
+      return (
+        <div className="space-y-2">
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-xs text-gray-500">show when</span>
+            <input
+              className="flex-1 rounded border border-gray-300 px-2 py-1 text-sm font-mono"
+              placeholder="variable_name"
+              value={block.condition}
+              // A bare variable name, not a {{ }} placeholder — sanitize() would
+              // not help here and the value must stay newline-free anyway.
+              onChange={(e) => onChange({ ...block, condition: e.target.value.trim() })}
+            />
+            <span className="font-mono text-xs text-gray-500">is "true"</span>
+          </div>
+          <div className="rounded border-l-2 border-purple-300 bg-purple-50/40 py-2 pl-3 pr-2">
+            <BlockEditor
+              blocks={block.blocks}
+              depth={depth + 1}
+              onChange={(blocks) => onChange({ ...block, blocks })}
+            />
+          </div>
         </div>
       );
   }

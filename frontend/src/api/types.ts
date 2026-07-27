@@ -32,7 +32,24 @@ export interface ListBlock {
   container: BlockContainer;
 }
 
-export type Block = TextBlock | TitleBlock | CtaBlock | ListBlock;
+/**
+ * Wrapper block whose children render only when `condition` resolves to true.
+ * Deliberately has no `container` — the renderer flattens conditionals away
+ * before the SendGrid template sees them.
+ */
+export interface ConditionalBlock {
+  type: "conditional";
+  condition: string;
+  blocks: Block[];
+}
+
+export type Block = TextBlock | TitleBlock | CtaBlock | ListBlock | ConditionalBlock;
+
+/** Blocks that carry a `container`; conditional is the sole exception. */
+export type ContainerBlock = Exclude<Block, ConditionalBlock>;
+
+/** Keep in sync with MAX_CONDITIONAL_NESTING_DEPTH in backend/app/models.py. */
+export const MAX_CONDITIONAL_NESTING_DEPTH = 5;
 
 export interface EmailTemplate {
   id: string; // SK
